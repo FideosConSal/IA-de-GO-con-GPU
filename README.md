@@ -1,295 +1,189 @@
-# Go RL Baseline
+# IA de Go con GPU (Atari Go y Go Estándar)
 
-## Transferir un modelo de Atari Go a Go estándar
+Implementación en Python, NumPy y PyTorch de un agente de Aprendizaje por Refuerzo estilo **AlphaZero** (autojuego paralelo + búsqueda MCTS/PUCT + red neuronal convolucional residual de doble cabeza) acelerado por GPU[cite: 2]. El sistema soporta **Atari Go** y **Go Estándar**, incluye transferencia de aprendizaje entre variantes y tamaños de tablero, y cuenta con herramientas de diagnóstico y recuperación frente a la saturación de la cabeza de valor[cite: 2].
+
+---
+
+## Características Principales
+
+* **Motor de reglas completo (`Reglas/go_env.py`):** Implementación autocontenida para tableros desde $2\times 2$ hasta $19\times 19$ con soporte para `atari` (victoria por primera captura) y `standard` (capturas continuas, acción `pass`, regla de *ko* simple, prohibición de suicidio y conteo determinista de área con *komi*)[cite: 2]. Expone además una interfaz ligera compatible con Gym/Gymnasium (`reset`, `step`, `action_mask`)[cite: 2].
+* **Arquitectura independiente del tamaño del tablero (`Trains/az_atari.py`):** Red residual totalmente convolucional (`PolicyValueNet`) con pooling adaptativo en sus cabezas de política y valor[cite: 2]. Esto permite entrenar en tableros pequeños (ej. $5\times 5$) y transferir los pesos directamente a tableros mayores (ej. $9\times 9$) o de Atari Go a Go Estándar (`--init-from-atari`)[cite: 2].
+* **Autojuego paralelo con inferencia por lotes en GPU (`Trains/parallel_selfplay.py`):** Arquitectura multi-proceso (`spawn`) donde múltiples *workers* de CPU ejecutan simulaciones MCTS en paralelo mientras el proceso principal agrupa sus consultas de evaluación en lotes dinámicos (`--inference-batch-size`, `--batch-wait-ms`) para maximizar el uso de la GPU[cite: 2].
+* **Estabilidad de entrenamiento y recuperación (`recovery.py`):**
+  * Pérdida de valor formulada mediante *Binary Cross-Entropy* sobre *logits* (`2 * raw_value`) con suavizado de etiquetas ($0.01 / 0.99$) para evitar el desvanecimiento de gradientes cuando `tanh` se satura[cite: 2].
+  * Aumento de datos mediante las 8 simetrías diedrales del tablero e intercambio aleatorio de colores absolutos en Atari Go[cite: 2].
+  * Currículo de aperturas mixtas (`--initial-position mixed`) y guardia táctica en la raíz de MCTS para capturas y defensas forzadas en Atari Go[cite: 2].
+  * Reinicio selectivo de la cabeza de valor y su estado en AdamW (`--reset-value`, `--clear-replay`) conservando la política aprendida[cite: 2].
+* **Evaluación, diagnóstico y visualización (`Evaluates/`, `Watch/`, `Reglas/play.py`):** Enfrentamientos con colores alternados y tableros emparejados (intervalo de confianza Wilson al 95%), sondas tácticas independientes de los pesos (`diagnose_atari.py`), modo espectador bot vs. bot y consola interactiva para jugar contra la IA[cite: 2].
+
+---
+
+## Estructura del Repositorio
+
+```text
+IA-de-GO-con-GPU/
+├── Reglas/                      # Motor del entorno y partida interactiva
+│   ├── go_env.py                # Reglas de Go / Atari Go, conteo de área y RandomAgent
+│   └── play.py                  # Interfaz de consola para jugar contra la IA o bot aleatorio
+├── Trains/                      # Red neuronal, MCTS y bucle de entrenamiento
+│   ├── az_atari.py              # PolicyValueNet, búsqueda PUCT/MCTS, self-play y train_steps
+│   ├── parallel_selfplay.py     # Pool de workers CPU con batching de inferencia en GPU
+│   ├── train_atari.py           # CLI principal de entrenamiento, checkpoints y transferencia
+│   ├── train_go.py              # Punto de entrada para Go Estándar
+│   └── training_profile.py      # Perfilado de rendimiento (cProfile / pstats)
+├── Evaluates/                   # Evaluación estadística y diagnóstico táctico
+│   ├── evaluate_atari.py        # Evaluación comparativa y métricas tácticas (--tactics-only)
+│   ├── evaluate_go.py           # Punto de entrada de evaluación para Go Estándar
+│   └── diagnose_atari.py        # Sondas aleatorias reproducibles sin guardia táctica
+├── Watch/                       # Visualización de partidas entre agentes
+│   ├── watch_atari.py           # Espectador en consola para Atari Go y Go Estándar
+│   └── watch_go.py              # Punto de entrada de visualización para Go Estándar
+├── Tests/                       # Suite de pruebas unitarias y de integración
+├── recovery.py                  # Generación de posiciones tácticas y reinicio de cabeza de valor
+├── GO_ESTANDAR.md               # Guía detallada de entrenamiento y métricas en Go Estándar
+├── RECUPERACION.md              # Guía de recuperación de checkpoints saturados y diagnóstico
+├── requirements.txt             # Dependencias base (NumPy)
+└── requirements-train.txt       # Dependencias de entrenamiento e inferencia (PyTorch)
+```
+
+---
+
+## Instalación y Configuración
+
+Requiere **Python 3.10 o superior**[cite: 2]. Se recomienda trabajar dentro de un entorno virtual[cite: 2]:
+
+### 1. Crear entorno e instalar dependencias (PowerShell)
+
+* **Solo entorno y reglas (CPU):**
+  ```powershell
+  python -m venv .venv
+  .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+  ```
+
+* **Entrenamiento e inferencia en CPU:**
+  ```powershell
+  python -m venv .venv
+  .\.venv\Scripts\python.exe -m pip install torch --index-url [https://download.pytorch.org/whl/cpu](https://download.pytorch.org/whl/cpu)
+  .\.venv\Scripts\python.exe -m pip install -r requirements-train.txt
+  ```
+
+* **Entrenamiento e inferencia en GPU (NVIDIA CUDA / RTX 3070):**
+  Instala la versión de PyTorch con soporte CUDA desde [pytorch.org/get-started/locally](https://pytorch.org/get-started/locally/) y luego las dependencias del proyecto[cite: 2]:
+  ```powershell
+  python -m venv .venv
+  # Ejemplo para CUDA (ajustar según versión de drivers):
+  .\.venv\Scripts\python.exe -m pip install torch --index-url [https://download.pytorch.org/whl/cu124](https://download.pytorch.org/whl/cu124)
+  .\.venv\Scripts\python.exe -m pip install -r requirements-train.txt
+  .\.venv\Scripts\python.exe -c "import torch; print(torch.__version__, 'CUDA:', torch.cuda.is_available())"
+  ```
+
+### 2. Configurar `PYTHONPATH` y ejecutar pruebas
+
+Dado que los módulos están organizados por carpetas (`Reglas`, `Trains`, `Evaluates`, `Watch`), añade las subcarpetas a `PYTHONPATH` antes de ejecutar los scripts o las pruebas[cite: 2]:
 
 ```powershell
-python train_go.py --init-from-atari runs/atari9_central3/latest.pt --size 9 --device cuda --workers 40 --games-per-iteration 80 --hours 2 --iterations 100000 --output runs/go9_desde_atari
+$env:PYTHONPATH = ".;Reglas;Trains;Evaluates;Watch"
+.\.venv\Scripts\python.exe -m unittest discover -s Tests -v
 ```
 
-Acepta tanto `latest.pt` como un histórico `model_XXXXX.pt`. La carpeta de
-destino debe ser nueva o vacía. Se copian las seis entradas comunes, el cuerpo
-residual y las salidas de política de tablero y valor. Los pesos de las tres
-entradas nuevas empiezan en cero, y la salida de pase se inicializa como en
-una red nueva. Todos los pesos se siguen entrenando. El modelo hereda canales
-y bloques; el tamaño de destino se elige con `--size` y puede ser diferente.
-El optimizador, el buffer y el contador empiezan de cero. Para continuar luego,
-usar `train_go.py --resume runs/go9_desde_atari/latest.pt`.
+*(En Linux/macOS: `export PYTHONPATH=".:Reglas:Trains:Evaluates:Watch"`)*
 
-Para entrenar **Go estándar** (pases, conteo de área y komi), ver
-[GO_ESTANDAR.md](GO_ESTANDAR.md). Se inicia con `python train_go.py`.
+---
 
-Para recuperar el entrenamiento 9×9 saturado y preparar la RTX 3070,
-ver [RECUPERACION.md](RECUPERACION.md).
+## Guía de Uso
 
-## Entrenamiento inicial: Atari Go 5×5
+### 1. Entrenamiento de Atari Go
 
-Se agregó una implementación pequeña estilo AlphaZero basada en PyTorch:
-red residual de política/valor, búsqueda PUCT/MCTS, autojuego con ruido
-Dirichlet, aumentos por las ocho simetrías del tablero y AdamW. No requiere
-Gymnasium ni datos humanos. Es una primera versión de una sola máquina;
-con `--workers` agrupa consultas de varios procesos MCTS en una sola GPU.
-No se garantiza una fuerza determinada por ejecutar unas horas.
+* **Prueba rápida de circuito (CPU):**
+  ```powershell
+  python Trains/train_atari.py --device cpu --channels 8 --blocks 1 --simulations 2 --games-per-iteration 2 --train-steps 2 --batch-size 8 --eval-every 1 --eval-games 2 --iterations 2 --output runs/smoke
+  ```
 
-### Instalación (PowerShell)
+* **Entrenamiento paralelo en GPU (ej. 18 workers CPU + RTX 3070):**
+  ```powershell
+  python Trains/train_atari.py --device cuda --workers 18 --threads 2 --games-per-iteration 72 --inference-batch-size 32 --batch-wait-ms 2 --size 9 --initial-position mixed --iterations 10000 --hours 2 --output runs/atari9_gpu
+  ```
+  *Por defecto, Atari Go inicia con 4 piedras centrales (en $9\times 9$: blancas en `E6`/`F5` y negras en `F6`/`E5`)[cite: 2]. Puede cambiarse con `--initial-position empty` o `mixed`[cite: 2].*
 
-Usar Python 3.10 o superior y un entorno virtual. Para validar en CPU:
+### 2. Recuperación de un Checkpoint Saturado
+
+Si un modelo presenta saturación de valor (`value_saturation > 0.9`) o sesgo por color, puede recuperarse conservando el tronco convolucional y la política mientras se reinicia la cabeza de valor en un directorio nuevo (ver [`RECUPERACION.md`](RECUPERACION.md))[cite: 2]:
 
 ```powershell
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install torch --index-url https://download.pytorch.org/whl/cpu
-.\.venv\Scripts\python.exe -m pip install -r requirements-train.txt
-.\.venv\Scripts\python.exe -m unittest -v
+python Trains/train_atari.py --resume runs/atari9_central3/latest.pt --output runs/atari9_recovery --reset-value --clear-replay --initial-position mixed --learning-rate 0.0001 --simulations 64 --device cuda --workers 40 --threads 20 --games-per-iteration 80 --inference-batch-size 40 --batch-wait-ms 1 --additional-iterations 200 --hours 0.5
 ```
 
-En el equipo con RTX 3070, instalar primero la distribución de PyTorch con
-CUDA siguiendo el selector oficial <https://pytorch.org/get-started/locally/>.
-Usar el Python de `.venv` en lugar de `pip` global. Si ya hay una distribución
-CPU, reemplazarla con `--upgrade --force-reinstall` usando el índice CUDA
-indicado por el selector. Después instalar `requirements-train.txt`.
-Comprobar la detección antes de un entrenamiento largo:
+### 3. Go Estándar y Transferencia desde Atari Go
+
+* **Transferir conocimiento desde un modelo Atari Go a Go Estándar ($9\times 9$):**
+  Copia los 6 planos de entrada comunes, los bloques residuales y la política de tablero; inicializa en cero los 3 planos nuevos y crea una cabeza de salida para `pass`[cite: 2]:
+  ```powershell
+  python Trains/train_go.py --init-from-atari runs/atari9_recovery/latest.pt --size 9 --komi 7.5 --device cuda --workers 40 --threads 20 --games-per-iteration 80 --simulations 64 --inference-batch-size 40 --batch-wait-ms 1 --learning-rate 0.0001 --additional-iterations 200 --hours 0.5 --output runs/go9_desde_atari
+  ```
+
+* **Entrenar Go Estándar desde cero:**
+  ```powershell
+  python Trains/train_go.py --size 9 --komi 7.5 --device cuda --workers 40 --threads 20 --games-per-iteration 80 --simulations 64 --output runs/go9
+  ```
+  *(Más detalles sobre métricas de pases, límite de jugadas y perfilado `--profile` en [`GO_ESTANDAR.md`](GO_ESTANDAR.md))[cite: 2].*
+
+### 4. Reanudar Entrenamientos
+
+Todos los entrenamientos guardan `latest.pt` de forma atómica cada `--checkpoint-every` iteraciones y al finalizar[cite: 2]. Ante una interrupción con `Ctrl+C`, se conserva el último checkpoint íntegro[cite: 2]:
 
 ```powershell
-.\.venv\Scripts\python.exe -c "import torch; print(torch.__version__); print('CUDA:', torch.cuda.is_available())"
+python Trains/train_atari.py --resume runs/atari9_gpu/latest.pt --device cuda --workers 18 --additional-iterations 500 --hours 2
 ```
 
-### GPU y generación paralela en un PC de 20 hilos
+### 5. Evaluación y Diagnóstico
 
-```powershell
-.\.venv\Scripts\python.exe train_atari.py --device cuda --workers 18 --threads 2 --games-per-iteration 72 --inference-batch-size 32 --batch-wait-ms 2 --size 5 --iterations 10000 --hours 2 --output runs/atari5_gpu_parallel
-```
+* **Evaluar contra agente aleatorio o contra otro checkpoint (colores alternados):**
+  ```powershell
+  python Evaluates/evaluate_atari.py runs/atari9_recovery/latest.pt --device cuda --games 100 --simulations 64
+  python Evaluates/evaluate_atari.py runs/atari9_recovery/latest.pt --opponent runs/atari9_central3/latest.pt --initial-position mixed --device cuda --games 40 --simulations 128
+  python Evaluates/evaluate_go.py runs/go9_desde_atari/latest.pt --device cuda --games 40 --simulations 128
+  ```
 
-`--workers` controla procesos de CPU con partidas independientes; cada uno usa
-un hilo para las bibliotecas numéricas. `--threads` controla los hilos PyTorch
-del proceso principal, no la cantidad de partidas. Se sugieren 18 procesos
-para dejar capacidad al proceso principal y al sistema; se puede probar 20.
-No garantiza ocupar todos los hilos permanentemente ni superar al modo serial
-en 5×5: medir `self_play_seconds` e `iteration_seconds` en el equipo real.
+* **Controles tácticos fijos y sondas independientes sin guardia en raíz:**
+  ```powershell
+  python Evaluates/evaluate_atari.py runs/atari9_recovery/latest.pt --device cuda --simulations 128 --tactics-only
+  python Evaluates/diagnose_atari.py runs/atari9_recovery/latest.pt --device cuda --output diagnostico.json
+  ```
 
-Los workers calculan reglas/MCTS, y solo el proceso principal carga el modelo
-en GPU. Las consultas se agrupan hasta `--inference-batch-size` o durante
-`--batch-wait-ms` milisegundos. Hay como máximo una consulta pendiente por
-worker; un lote nunca supera los workers activos. Los procesos se reutilizan
-entre iteraciones; el arranque inicial en Windows puede tardar y consumir RAM.
-Los pesos permanecen fijos durante cada ronda de autojuego, y se actualizan
-después de recibir todas sus partidas. La evaluación periódica sigue siendo
-secuencial. La GPU no estará necesariamente al 100 % durante toda la ejecución.
+### 6. Jugar como Humano y Observar Partidas
 
-`--games-per-iteration` debe ser al menos la cantidad de workers para utilizarlos
-todos; con menos partidas se limita la cantidad de procesos automáticamente.
-Cambiar de 8 a 72 partidas cambia la cantidad de datos por actualización: es un
-punto de partida para medir rendimiento, no una configuración de aprendizaje
-validada. Los parámetros de ejecución se registran en `runtime.json` y métricas,
-incluyendo el tamaño medio y máximo de los lotes de inferencia.
+* **Jugar por consola contra un modelo entrenado (o sin `--checkpoint` contra azar):**
+  ```powershell
+  python Reglas/play.py --checkpoint runs/atari9_recovery/latest.pt --human-color black --simulations 64 --device cuda
+  ```
+  *Formato de coordenadas soportado: notación estándar de Go (`D4`, omitiendo la columna `I`), coordenadas numéricas 1-based (`3,4`), `pass` (en Go estándar) o `quit` para salir[cite: 2].*
 
-Se puede reanudar con `--resume .../latest.pt --device cuda --workers 18`.
-Los parámetros de ejecución se eligen en cada invocación; los del experimento
-se recuperan del checkpoint salvo los que se indiquen explícitamente en el comando.
-Por ejemplo, `--games-per-iteration 80` sí reemplaza el valor guardado.
-No se puede cambiar tamaño ni arquitectura al reanudar. `--workers 1` conserva
-el camino secuencial. Las semillas se asignan por partida y los resultados se
-almacenan en orden estable, aunque cambios de dispositivo o agrupación pueden
-producir diferencias numéricas. Ctrl+C cierra los workers y conserva el último
-checkpoint completo.
+* **Observar partidas bot vs. bot en consola:**
+  ```powershell
+  python Watch/watch_atari.py runs/atari9_recovery/latest.pt --simulations 64 --delay 0.5
+  python Watch/watch_go.py runs/go9_desde_atari/latest.pt --opponent runs/go9_desde_atari/model_00010.pt --games 2 --simulations 128
+  ```
 
-### Prueba funcional corta
+---
 
-Los entrenamientos nuevos de Atari Go usan cuatro piedras centrales. En 5×5:
-negras en D4 y C3, blancas en C4 y D3; negras al turno. En 9×9 son
-negras en F6 y E5, blancas en E6 y F5 (blancas en la diagonal superior
-izquierda/inferior derecha). Son piedras de
-preparación, no jugadas, y no cuentan como capturas. Para comenzar vacío usar
-`--initial-position empty`. La elección queda guardada en la configuración.
-Al reanudar un checkpoint anterior a esta opción, se conserva el inicio vacío;
-para cambiarlo indicar explícitamente `--initial-position central` o `mixed`.
-Go estándar continúa comenzando vacío.
+## Arquitectura Técnica y Alcance
 
-`play.py` y `watch_atari.py` usan la posición central por defecto incluso al
-cargar modelos antiguos; aceptan `--initial-position empty` para jugar bajo
-las condiciones anteriores. `evaluate_atari.py` usa la posición guardada en el
-modelo (vacía en modelos antiguos); `--initial-position central` permite
-evaluar explícitamente desde la nueva posición. Ambos rivales siempre parten
-del mismo tablero en una evaluación.
+### Representación del Estado (`encode`)
 
-```powershell
-.\.venv\Scripts\python.exe train_atari.py --device cpu --channels 8 --blocks 1 --simulations 2 --games-per-iteration 2 --train-steps 2 --batch-size 8 --eval-every 1 --eval-games 2 --iterations 2 --output runs/smoke
-```
+La entrada a la red es un tensor `(C, N, N)` relativo al jugador al turno (`player`)[cite: 2]:
 
-Esta configuración verifica el circuito; no sirve para medir fuerza.
-Cada ejecución nueva necesita una carpeta vacía. Para la primera prueba real
-en la 3070 (4 bloques, 64 canales, 32 simulaciones por defecto):
+| Planos | Variante | Descripción |
+| :--- | :--- | :--- |
+| `0 – 2` | Ambas | Piedras propias, piedras del rival e intersecciones vacías (`0`/`1`)[cite: 2]. |
+| `3 – 4` | Ambas | Piedras propias y del rival en el tablero inmediatamente anterior (estado para *ko*)[cite: 2]. |
+| `5` | Ambas | Color al turno (`1.0` si juega Negro, `0.0` si juega Blanco)[cite: 2]. |
+| `6 – 8` | Go Estándar | Pases consecutivos, *komi* relativo normalizado ($\pm\text{komi}/N^2$) y fracción de jugadas restantes hasta `--max-moves`[cite: 2]. |
 
-```powershell
-.\.venv\Scripts\python.exe train_atari.py --device cuda --iterations 10000 --hours 2 --output runs/atari5_seed7
-```
+### Alcance de las Reglas
 
-El límite de tiempo es aproximado: se comprueba entre iteraciones. Las métricas
-indican partidas/hora durante autojuego, segundos por iteración, pérdidas y
-victorias frente al agente aleatorio cada cinco iteraciones (20 partidas).
-La primera versión puede estar limitada por CPU; una GPU poco ocupada no
-implica que el programa esté detenido.
+* **Ko simple y suicidio:** Validados en cada colocación mediante búsqueda en profundidad de grupos y libertades (`go_env.py`)[cite: 2]. No se implementa *superko* posicional ni situacional[cite: 2].
+* **Cierre de partidas:** En Atari Go gana el primer jugador que capture al menos una piedra (o deje al rival sin jugadas legales)[cite: 2]. En Go Estándar la partida finaliza tras dos pases consecutivos o al alcanzar `--max-moves` ($4N^2$ por defecto), adjudicándose por conteo de área (piedras en tablero + territorio rodeado + *komi*) sin fase manual de retiro de piedras muertas[cite: 2].
 
-### Jugar como humano contra un modelo
-
-```powershell
-.\.venv\Scripts\python.exe play.py --checkpoint runs/atari5_prueba/latest.pt --human-color black
-```
-
-También acepta checkpoints históricos `model_XXXXX.pt`. El tamaño del tablero
-se obtiene del modelo y el modo se fija en Atari Go. Para jugar con blancas,
-usar `--human-color white`; el modelo hace la primera jugada. Escribir `C3`
-y Enter para colocar una piedra, o `quit` para salir. Gana la primera captura.
-`--simulations 64` aumenta la búsqueda por turno; `--device cuda` permite usar
-la GPU cuando PyTorch tiene CUDA disponible. Por defecto usa CPU y 32 simulaciones.
-Sin `--checkpoint`, se mantiene el juego contra el agente aleatorio.
-
-### Ver partidas bot contra bot
-
-Ver el modelo contra sí mismo en la consola, con un segundo entre movimientos:
-
-```powershell
-.\.venv\Scripts\python.exe watch_atari.py runs/atari5_prueba/latest.pt
-```
-
-Comparar dos modelos, alternando colores en dos partidas:
-
-```powershell
-.\.venv\Scripts\python.exe watch_atari.py runs/atari5_prueba/latest.pt --opponent runs/atari5_prueba/model_00005.pt --games 2 --simulations 64
-```
-
-`--random` enfrenta al modelo contra el bot aleatorio. `--step` permite avanzar
-con Enter (o salir con `quit`); `--delay 0.5` cambia la pausa automática y
-`--delay 0` la elimina. Ctrl+C detiene la visualización. Se muestran el tablero,
-las jugadas, capturas, ganador y marcador A/B. No modifica los modelos.
-
-### Guardar, reanudar y evaluar
-
-`latest.pt` contiene red, optimizador, buffer y estados aleatorios. Se reemplaza
-de forma atómica cada 10 iteraciones por defecto y al terminar normalmente
-por límite de tiempo o iteraciones. `--checkpoint-every 50` cambia la frecuencia
-a 50; se puede indicar también al reanudar. Se crea un checkpoint inicial en
-la iteración 0. `Ctrl+C` conserva el último checkpoint guardado y descarta todo
-el trabajo posterior a ese guardado, incluso iteraciones completas sin guardar.
-Los pesos históricos `model_00005.pt`, etc., sirven para evaluación y se guardan
-cada intervalo de evaluación. Solo `latest.pt` permite reanudar entrenamiento.
-
-```powershell
-.\.venv\Scripts\python.exe train_atari.py --resume runs/atari5_seed7/latest.pt --device cuda --iterations 10000 --hours 2
-.\.venv\Scripts\python.exe evaluate_atari.py runs/atari5_seed7/latest.pt --device cuda --games 100
-.\.venv\Scripts\python.exe evaluate_atari.py runs/atari5_seed7/latest.pt --opponent runs/atari5_seed7/model_00005.pt --device cuda --games 100
-```
-
-Al reanudar se recupera la configuración del checkpoint; `--iterations` es el
-total acumulado; `--additional-iterations N` permite pedir N iteraciones más
-sin calcular ese total. No se combinan ambas opciones. `--hours` se aplica a esa invocación. Se puede cambiar el
-dispositivo. `config.json` registra parámetros y `metrics.jsonl` los resultados
-por iteración. Un fallo entre guardar y escribir métricas puede dejar la última
-fila ausente; el checkpoint determina la iteración real al reanudar.
-
-Las evaluaciones alternan colores, no usan ruido y dan el mismo número de
-simulaciones a ambos modelos. El intervalo Wilson informado describe las
-partidas evaluadas, no la variabilidad entre entrenamientos independientes.
-Las evaluaciones periódicas usan una semilla fija; usar semillas nuevas para
-la evaluación final. Ganar al azar no demuestra fuerza contra otros agentes.
-
-En Atari Go no se permite pasar. Al terminar la primera captura,
-cada posición recibe +1 o -1 desde la perspectiva del jugador que debía mover.
-Como no hay capturas anteriores al final, las partidas duran a lo sumo N²
-jugadas. En Go estándar se permite pasar; para transferir un modelo Atari
-al entrenador estándar, ver el ejemplo al inicio del documento.
-
-Archivos nuevos: `az_atari.py` (red y aprendizaje), `train_atari.py` (CLI y
-checkpoints), `evaluate_atari.py` (partidas comparativas), `test_training.py`.
-
-Base en Python/NumPy para investigar aprendizaje por refuerzo en Go sobre hardware convencional. Incluye reglas de Go estándar, Atari Go, un agente aleatorio, una interfaz de consola y pruebas unitarias.
-
-## Archivos
-
-- `go_env.py`: reglas, estado, codificación para ML y `RandomAgent`.
-- `play.py`: humano contra agente aleatorio.
-- `test_go_env.py`: pruebas de captura, suicidio, ko, Atari Go y utilidades.
-
-## Instalación y ejecución
-
-```bash
-python -m pip install numpy
-python -m unittest -v test_go_env.py
-python play.py --size 9 --mode atari --human-color black --seed 7
-python play.py --size 9 --mode standard --human-color white --komi 7.5
-```
-
-## API mínima
-
-```python
-from go_env import GoEnv, RandomAgent
-
-env = GoEnv(size=9, game_mode="atari")
-agent = RandomAgent(seed=0)
-
-while not env.done:
-    legal = env.legal_moves()
-    move = agent.select_move(env, legal)
-    observation, reward, done, info = env.step(move)
-
-print(env.winner, info)
-```
-
-Las acciones de tablero son `fila * N + columna`. El pass es `N*N` y solo existe en modo estándar. `action_mask()` devuelve una máscara directamente utilizable para anular logits o Q-values de acciones ilegales.
-
-## Representación para redes
-
-`encode_state()` devuelve `(N, N, 3)` con planos negro, blanco y vacío. Para entrenamiento real conviene usar:
-
-```python
-x = env.encode_state(
-    channels_last=False,
-    include_to_play=True,
-    include_history=True,
-)
-```
-
-Esto produce seis planos: negro actual, blanco actual, vacío, jugador al turno, negro anterior y blanco anterior. Los dos planos históricos permiten representar la información del ko simple; sin historial, el tablero por sí solo no es completamente markoviano.
-
-## Integración con Gym/Gymnasium
-
-La clase ya expone `reset()`, `step()`, `action_size`, `legal_moves()` y `action_mask()`. Un adaptador puede declarar un espacio `Discrete(env.action_size)` y un espacio `Box(0, 1, shape=(N, N, C))`. En un entorno de dos jugadores hay que fijar una convención: controlar un solo color y usar al rival dentro del wrapper, o producir transiciones de autojuego con el color del actor asociado a cada estado.
-
-Esquema de un wrapper opcional:
-
-```python
-# Requiere gymnasium, no forma parte de las dependencias del núcleo.
-import gymnasium as gym
-from gymnasium import spaces
-import numpy as np
-
-class GymGoWrapper(gym.Env):
-    def __init__(self, size=9, game_mode="standard"):
-        self.game = GoEnv(size=size, game_mode=game_mode)
-        channels = 6
-        self.action_space = spaces.Discrete(self.game.action_size)
-        self.observation_space = spaces.Box(
-            low=-1.0,
-            high=1.0,
-            shape=(channels, size, size),
-            dtype=np.float32,
-        )
-
-    def _obs(self):
-        return self.game.encode_state(
-            channels_last=False,
-            include_to_play=True,
-            include_history=True,
-        )
-
-    def reset(self, seed=None, options=None):
-        super().reset(seed=seed)
-        self.game.reset()
-        return self._obs(), {"action_mask": self.game.action_mask()}
-
-    def step(self, action):
-        _, reward, terminated, info = self.game.step(action)
-        info["action_mask"] = self.game.action_mask()
-        return self._obs(), reward, terminated, False, info
-```
 
 ## Extensión hacia un agente de aprendizaje
 
