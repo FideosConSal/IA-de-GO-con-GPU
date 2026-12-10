@@ -1,4 +1,4 @@
-# Entrenamiento de Go estándar
+# Entrenamiento de Go estándar (para cuando todos los archivos están en la raíz)
 
 `train_go.py` entrena una red de política/valor mediante MCTS y autojuego.
 Una captura continúa la partida. El tablero comienza vacío, hay una acción de
