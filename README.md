@@ -197,3 +197,8 @@ Para un AlphaZero simplificado, la red tendría dos cabezas: una política de `a
 - El ko implementado es ko simple, exactamente una repetición inmediata. No hay superko.
 - El conteo usa área determinista: piedras más regiones vacías rodeadas por un solo color, con komi configurable. No existe una fase humana para marcar piedras muertas; en autojuego deben capturarse antes de los dos pases.
 - La generación legal simula cada intersección. Es suficiente como referencia en 9x9 y funcional en 19x19, aunque MCTS intensivo requerirá cachés, hashing y actualizaciones incrementales.
+
+## Detalle técnico
+Cuidado con el uso de archivos. Inicialmente se trabajó con todos los archivos en la raíz, por lo que para este caso se usa indispensablemente PYTHONPATH. Si en algún momento se desea no depender de PYTHONPATH, debe reorganizar la distribución de archivos y carpetas.
+
+Este README está pensado para esta distribución en específico.
